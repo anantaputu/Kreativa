@@ -1,8 +1,6 @@
 import javax.swing.*;
 import java.awt.*;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
-import java.awt.event.MouseMotionAdapter;
+import java.awt.event.*;
 import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.io.DataInputStream;
@@ -24,6 +22,7 @@ public class WhiteboardClient extends JFrame {
     private DataOutputStream out;
 
     private final DrawPanel drawPanel;
+    private JLabel zoomLabel;
     private Color currentColor = Color.BLACK;
     private boolean isEraser = false;
     private float strokeWidth = 3.0f;
@@ -88,7 +87,7 @@ public class WhiteboardClient extends JFrame {
         JSlider sizeSlider = new JSlider(1, maxStrokeSize, 3);
         sizeSlider.setOpaque(false);
         sizeSlider.setFocusable(false);
-        sizeSlider.setPreferredSize(new Dimension(220, sizeSlider.getPreferredSize().height));
+        sizeSlider.setPreferredSize(new Dimension(170, sizeSlider.getPreferredSize().height));
 
         JLabel sizeValueLabel = new JLabel("3 px (Maks: " + maxStrokeSize + " px)");
         sizeSlider.addChangeListener(e -> {
@@ -96,6 +95,22 @@ public class WhiteboardClient extends JFrame {
             sizeValueLabel.setText(sizeSlider.getValue() + " px (Maks: " + maxStrokeSize + " px)");
             drawPanel.repaint();
         });
+
+        JButton zoomOutBtn = createActionButton("-");
+        zoomOutBtn.setToolTipText("Zoom Out (Ctrl + Scroll Down)");
+        zoomOutBtn.addActionListener(e -> drawPanel.stepZoom(-0.25));
+
+        zoomLabel = new JLabel("100%");
+        zoomLabel.setPreferredSize(new Dimension(46, zoomLabel.getPreferredSize().height));
+        zoomLabel.setHorizontalAlignment(SwingConstants.CENTER);
+
+        JButton zoomInBtn = createActionButton("+");
+        zoomInBtn.setToolTipText("Zoom In (Ctrl + Scroll Up)");
+        zoomInBtn.addActionListener(e -> drawPanel.stepZoom(0.25));
+
+        JButton resetZoomBtn = createActionButton("100%");
+        resetZoomBtn.setToolTipText("Reset Zoom & Posisi");
+        resetZoomBtn.addActionListener(e -> drawPanel.resetView());
 
         JButton clearBtn = new JButton("Clear Board");
         clearBtn.setFocusPainted(false);
@@ -110,14 +125,28 @@ public class WhiteboardClient extends JFrame {
         toolbar.add(blueBtn);
         toolbar.add(greenBtn);
         toolbar.add(eraserBtn);
-        toolbar.add(Box.createHorizontalStrut(8));
+        toolbar.add(Box.createHorizontalStrut(6));
         toolbar.add(new JLabel("Ukuran:"));
         toolbar.add(sizeSlider);
         toolbar.add(sizeValueLabel);
-        toolbar.add(Box.createHorizontalStrut(8));
+        toolbar.add(Box.createHorizontalStrut(6));
+        toolbar.add(new JLabel("Zoom:"));
+        toolbar.add(zoomOutBtn);
+        toolbar.add(zoomLabel);
+        toolbar.add(zoomInBtn);
+        toolbar.add(resetZoomBtn);
+        toolbar.add(Box.createHorizontalStrut(6));
         toolbar.add(clearBtn);
 
         return toolbar;
+    }
+
+    private JButton createActionButton(String text) {
+        JButton btn = new JButton(text);
+        btn.setFocusPainted(false);
+        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        btn.setMargin(new Insets(4, 8, 4, 8));
+        return btn;
     }
 
     private void selectPenColor(Color color) {
@@ -235,30 +264,95 @@ public class WhiteboardClient extends JFrame {
     }
 
     private class DrawPanel extends JPanel {
+        private static final double MIN_ZOOM = 0.5;
+        private static final double MAX_ZOOM = 4.0;
+
         private final BufferedImage canvas;
-        private int lastX;
-        private int lastY;
-        private int cursorX;
-        private int cursorY;
+        private double zoomFactor = 1.0;
+        private double offsetX = 0.0;
+        private double offsetY = 0.0;
+
+        private int lastCanvasX;
+        private int lastCanvasY;
+        private int lastPanScreenX;
+        private int lastPanScreenY;
+        private boolean isPanning = false;
+        private boolean spacePressed = false;
+
+        private int cursorScreenX;
+        private int cursorScreenY;
         private boolean showCursorIndicator = false;
 
         DrawPanel(int width, int height) {
             setPreferredSize(new Dimension(width, height));
-            setBackground(Color.WHITE);
+            setBackground(new Color(225, 228, 232));
+            setFocusable(true);
             canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
             clearCanvas();
 
+            setupKeyboardShortcuts();
+            setupMouseInteractions();
+        }
+
+        private void setupKeyboardShortcuts() {
+            KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(e -> {
+                if (!isShowing()) {
+                    return false;
+                }
+                if (e.getKeyCode() == KeyEvent.VK_SPACE) {
+                    if (e.getID() == KeyEvent.KEY_PRESSED) {
+                        spacePressed = true;
+                        updateCursorStyle();
+                    } else if (e.getID() == KeyEvent.KEY_RELEASED) {
+                        spacePressed = false;
+                        if (!isPanning) {
+                            updateCursorStyle();
+                        }
+                    }
+                }
+                return false;
+            });
+        }
+
+        private void setupMouseInteractions() {
             addMouseListener(new MouseAdapter() {
                 @Override
                 public void mousePressed(MouseEvent e) {
-                    lastX = e.getX();
-                    lastY = e.getY();
-                    updateCursorPosition(e.getX(), e.getY());
+                    requestFocusInWindow();
+                    cursorScreenX = e.getX();
+                    cursorScreenY = e.getY();
+
+                    if (SwingUtilities.isMiddleMouseButton(e) || (SwingUtilities.isLeftMouseButton(e) && spacePressed)) {
+                        isPanning = true;
+                        lastPanScreenX = e.getX();
+                        lastPanScreenY = e.getY();
+                        updateCursorStyle();
+                        return;
+                    }
+
+                    if (SwingUtilities.isLeftMouseButton(e)) {
+                        lastCanvasX = screenToCanvasX(e.getX());
+                        lastCanvasY = screenToCanvasY(e.getY());
+                        showCursorIndicator = true;
+                        repaint();
+                    }
+                }
+
+                @Override
+                public void mouseReleased(MouseEvent e) {
+                    if (isPanning) {
+                        isPanning = false;
+                        updateCursorStyle();
+                    }
                 }
 
                 @Override
                 public void mouseEntered(MouseEvent e) {
-                    updateCursorPosition(e.getX(), e.getY());
+                    cursorScreenX = e.getX();
+                    cursorScreenY = e.getY();
+                    showCursorIndicator = true;
+                    updateCursorStyle();
+                    repaint();
                 }
 
                 @Override
@@ -271,35 +365,135 @@ public class WhiteboardClient extends JFrame {
             addMouseMotionListener(new MouseMotionAdapter() {
                 @Override
                 public void mouseMoved(MouseEvent e) {
-                    updateCursorPosition(e.getX(), e.getY());
+                    cursorScreenX = e.getX();
+                    cursorScreenY = e.getY();
+                    showCursorIndicator = true;
+                    updateCursorStyle();
+                    repaint();
                 }
 
                 @Override
                 public void mouseDragged(MouseEvent e) {
-                    int x = e.getX();
-                    int y = e.getY();
+                    cursorScreenX = e.getX();
+                    cursorScreenY = e.getY();
 
-                    drawSegment(lastX, lastY, x, y, currentColor, strokeWidth);
+                    if (isPanning) {
+                        offsetX += (e.getX() - lastPanScreenX);
+                        offsetY += (e.getY() - lastPanScreenY);
+                        lastPanScreenX = e.getX();
+                        lastPanScreenY = e.getY();
+                        clampOffsets();
+                        repaint();
+                        return;
+                    }
 
-                    String cmd = String.format(
-                            Locale.US,
-                            "DRAW|%d|%d|%d|%d|%d|%.1f",
-                            lastX, lastY, x, y, currentColor.getRGB(), strokeWidth
-                    );
-                    sendCommand(cmd);
+                    if (SwingUtilities.isLeftMouseButton(e) && !spacePressed) {
+                        int currCanvasX = screenToCanvasX(e.getX());
+                        int currCanvasY = screenToCanvasY(e.getY());
 
-                    lastX = x;
-                    lastY = y;
-                    updateCursorPosition(x, y);
+                        drawSegment(lastCanvasX, lastCanvasY, currCanvasX, currCanvasY, currentColor, strokeWidth);
+
+                        String cmd = String.format(
+                                Locale.US,
+                                "DRAW|%d|%d|%d|%d|%d|%.1f",
+                                lastCanvasX, lastCanvasY, currCanvasX, currCanvasY, currentColor.getRGB(), strokeWidth
+                        );
+                        sendCommand(cmd);
+
+                        lastCanvasX = currCanvasX;
+                        lastCanvasY = currCanvasY;
+                        showCursorIndicator = true;
+                        repaint();
+                    }
+                }
+            });
+
+            addMouseWheelListener(e -> {
+                cursorScreenX = e.getX();
+                cursorScreenY = e.getY();
+
+                if (e.isControlDown()) {
+                    double factor = e.getWheelRotation() < 0 ? 1.15 : (1.0 / 1.15);
+                    setZoomAround(zoomFactor * factor, e.getX(), e.getY());
+                } else {
+                    offsetY -= e.getWheelRotation() * 35.0;
+                    clampOffsets();
+                    repaint();
                 }
             });
         }
 
-        private void updateCursorPosition(int x, int y) {
-            cursorX = x;
-            cursorY = y;
-            showCursorIndicator = true;
+        private void updateCursorStyle() {
+            if (isPanning || spacePressed) {
+                setCursor(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR));
+            } else {
+                setCursor(Cursor.getPredefinedCursor(Cursor.DEFAULT_CURSOR));
+            }
+        }
+
+        void stepZoom(double delta) {
+            double centerX = getWidth() > 0 ? getWidth() / 2.0 : canvasWidth / 2.0;
+            double centerY = getHeight() > 0 ? getHeight() / 2.0 : canvasHeight / 2.0;
+            setZoomAround(zoomFactor + delta, centerX, centerY);
+        }
+
+        void resetView() {
+            zoomFactor = 1.0;
+            offsetX = 0.0;
+            offsetY = 0.0;
+            updateZoomLabel();
             repaint();
+        }
+
+        private void setZoomAround(double targetZoom, double anchorScreenX, double anchorScreenY) {
+            double clampedZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+            if (Math.abs(clampedZoom - zoomFactor) < 1e-6) {
+                return;
+            }
+
+            double canvasAtAnchorX = (anchorScreenX - offsetX) / zoomFactor;
+            double canvasAtAnchorY = (anchorScreenY - offsetY) / zoomFactor;
+
+            zoomFactor = clampedZoom;
+            offsetX = anchorScreenX - canvasAtAnchorX * zoomFactor;
+            offsetY = anchorScreenY - canvasAtAnchorY * zoomFactor;
+
+            clampOffsets();
+            updateZoomLabel();
+            repaint();
+        }
+
+        private void clampOffsets() {
+            double scaledW = canvasWidth * zoomFactor;
+            double scaledH = canvasHeight * zoomFactor;
+            double panelW = getWidth() > 0 ? getWidth() : canvasWidth;
+            double panelH = getHeight() > 0 ? getHeight() : canvasHeight;
+
+            if (scaledW <= panelW) {
+                offsetX = Math.max(0, Math.min(panelW - scaledW, offsetX));
+            } else {
+                offsetX = Math.max(panelW - scaledW, Math.min(0, offsetX));
+            }
+
+            if (scaledH <= panelH) {
+                offsetY = Math.max(0, Math.min(panelH - scaledH, offsetY));
+            } else {
+                offsetY = Math.max(panelH - scaledH, Math.min(0, offsetY));
+            }
+        }
+
+        private void updateZoomLabel() {
+            if (zoomLabel != null) {
+                zoomLabel.setText(Math.round(zoomFactor * 100) + "%");
+            }
+        }
+
+        private int screenToCanvasX(int screenX) {
+            return (int) Math.round((screenX - offsetX) / zoomFactor);
+        }
+
+        private int screenToCanvasY(int screenY) {
+            return (int) Math.round((screenY - offsetY) / zoomFactor);
         }
 
         void drawSegment(int x1, int y1, int x2, int y2, Color color, float width) {
@@ -323,10 +517,26 @@ public class WhiteboardClient extends JFrame {
         @Override
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
-            g.drawImage(canvas, 0, 0, null);
+            Graphics2D g2 = (Graphics2D) g.create();
+            try {
+                g2.setRenderingHint(
+                        RenderingHints.KEY_INTERPOLATION,
+                        zoomFactor > 1.2 ? RenderingHints.VALUE_INTERPOLATION_BILINEAR : RenderingHints.VALUE_INTERPOLATION_BICUBIC
+                );
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-            if (showCursorIndicator) {
-                drawCursorRing((Graphics2D) g.create());
+                int drawW = (int) Math.round(canvasWidth * zoomFactor);
+                int drawH = (int) Math.round(canvasHeight * zoomFactor);
+                int drawX = (int) Math.round(offsetX);
+                int drawY = (int) Math.round(offsetY);
+
+                g2.drawImage(canvas, drawX, drawY, drawW, drawH, null);
+
+                if (showCursorIndicator && !isPanning && !spacePressed) {
+                    drawCursorRing((Graphics2D) g2.create());
+                }
+            } finally {
+                g2.dispose();
             }
         }
 
@@ -334,9 +544,9 @@ public class WhiteboardClient extends JFrame {
             try {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
-                double diameter = Math.max(4.0, strokeWidth);
-                double topLeftX = cursorX - diameter / 2.0;
-                double topLeftY = cursorY - diameter / 2.0;
+                double diameter = Math.max(4.0, strokeWidth * zoomFactor);
+                double topLeftX = cursorScreenX - diameter / 2.0;
+                double topLeftY = cursorScreenY - diameter / 2.0;
                 Ellipse2D.Double circle = new Ellipse2D.Double(topLeftX, topLeftY, diameter, diameter);
 
                 Color fillBase = isEraser ? new Color(120, 120, 120) : currentColor;
