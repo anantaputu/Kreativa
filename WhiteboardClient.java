@@ -3,6 +3,7 @@ import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseMotionAdapter;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -24,6 +25,7 @@ public class WhiteboardClient extends JFrame {
 
     private final DrawPanel drawPanel;
     private Color currentColor = Color.BLACK;
+    private boolean isEraser = false;
     private float strokeWidth = 3.0f;
 
     public WhiteboardClient(String host, int port) {
@@ -59,19 +61,23 @@ public class WhiteboardClient extends JFrame {
         ButtonGroup toolGroup = new ButtonGroup();
 
         JToggleButton blackBtn = createToolButton("Hitam", Color.BLACK, true);
-        blackBtn.addActionListener(e -> currentColor = Color.BLACK);
+        blackBtn.addActionListener(e -> selectPenColor(Color.BLACK));
 
         JToggleButton redBtn = createToolButton("Merah", Color.RED, false);
-        redBtn.addActionListener(e -> currentColor = Color.RED);
+        redBtn.addActionListener(e -> selectPenColor(Color.RED));
 
         JToggleButton blueBtn = createToolButton("Biru", Color.BLUE, false);
-        blueBtn.addActionListener(e -> currentColor = Color.BLUE);
+        blueBtn.addActionListener(e -> selectPenColor(Color.BLUE));
 
         JToggleButton greenBtn = createToolButton("Hijau", new Color(0, 140, 60), false);
-        greenBtn.addActionListener(e -> currentColor = new Color(0, 140, 60));
+        greenBtn.addActionListener(e -> selectPenColor(new Color(0, 140, 60)));
 
         JToggleButton eraserBtn = createToolButton("Penghapus", Color.WHITE, false);
-        eraserBtn.addActionListener(e -> currentColor = Color.WHITE);
+        eraserBtn.addActionListener(e -> {
+            isEraser = true;
+            currentColor = Color.WHITE;
+            drawPanel.repaint();
+        });
 
         toolGroup.add(blackBtn);
         toolGroup.add(redBtn);
@@ -83,12 +89,13 @@ public class WhiteboardClient extends JFrame {
         sizeSlider.setOpaque(false);
         sizeSlider.setFocusable(false);
         sizeSlider.setPreferredSize(new Dimension(220, sizeSlider.getPreferredSize().height));
-        sizeSlider.addChangeListener(e -> strokeWidth = sizeSlider.getValue());
 
         JLabel sizeValueLabel = new JLabel("3 px (Maks: " + maxStrokeSize + " px)");
-        sizeSlider.addChangeListener(e ->
-                sizeValueLabel.setText(sizeSlider.getValue() + " px (Maks: " + maxStrokeSize + " px)")
-        );
+        sizeSlider.addChangeListener(e -> {
+            strokeWidth = sizeSlider.getValue();
+            sizeValueLabel.setText(sizeSlider.getValue() + " px (Maks: " + maxStrokeSize + " px)");
+            drawPanel.repaint();
+        });
 
         JButton clearBtn = new JButton("Clear Board");
         clearBtn.setFocusPainted(false);
@@ -111,6 +118,12 @@ public class WhiteboardClient extends JFrame {
         toolbar.add(clearBtn);
 
         return toolbar;
+    }
+
+    private void selectPenColor(Color color) {
+        isEraser = false;
+        currentColor = color;
+        drawPanel.repaint();
     }
 
     private JToggleButton createToolButton(String text, Color swatchColor, boolean selected) {
@@ -225,6 +238,9 @@ public class WhiteboardClient extends JFrame {
         private final BufferedImage canvas;
         private int lastX;
         private int lastY;
+        private int cursorX;
+        private int cursorY;
+        private boolean showCursorIndicator = false;
 
         DrawPanel(int width, int height) {
             setPreferredSize(new Dimension(width, height));
@@ -237,10 +253,27 @@ public class WhiteboardClient extends JFrame {
                 public void mousePressed(MouseEvent e) {
                     lastX = e.getX();
                     lastY = e.getY();
+                    updateCursorPosition(e.getX(), e.getY());
+                }
+
+                @Override
+                public void mouseEntered(MouseEvent e) {
+                    updateCursorPosition(e.getX(), e.getY());
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    showCursorIndicator = false;
+                    repaint();
                 }
             });
 
             addMouseMotionListener(new MouseMotionAdapter() {
+                @Override
+                public void mouseMoved(MouseEvent e) {
+                    updateCursorPosition(e.getX(), e.getY());
+                }
+
                 @Override
                 public void mouseDragged(MouseEvent e) {
                     int x = e.getX();
@@ -257,8 +290,16 @@ public class WhiteboardClient extends JFrame {
 
                     lastX = x;
                     lastY = y;
+                    updateCursorPosition(x, y);
                 }
             });
+        }
+
+        private void updateCursorPosition(int x, int y) {
+            cursorX = x;
+            cursorY = y;
+            showCursorIndicator = true;
+            repaint();
         }
 
         void drawSegment(int x1, int y1, int x2, int y2, Color color, float width) {
@@ -283,6 +324,35 @@ public class WhiteboardClient extends JFrame {
         protected void paintComponent(Graphics g) {
             super.paintComponent(g);
             g.drawImage(canvas, 0, 0, null);
+
+            if (showCursorIndicator) {
+                drawCursorRing((Graphics2D) g.create());
+            }
+        }
+
+        private void drawCursorRing(Graphics2D g2) {
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+                double diameter = Math.max(4.0, strokeWidth);
+                double topLeftX = cursorX - diameter / 2.0;
+                double topLeftY = cursorY - diameter / 2.0;
+                Ellipse2D.Double circle = new Ellipse2D.Double(topLeftX, topLeftY, diameter, diameter);
+
+                Color fillBase = isEraser ? new Color(120, 120, 120) : currentColor;
+                Color borderBase = isEraser ? new Color(70, 70, 70) : currentColor;
+
+                g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.15f));
+                g2.setColor(fillBase);
+                g2.fill(circle);
+
+                g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.65f));
+                g2.setColor(borderBase);
+                g2.setStroke(new BasicStroke(1.25f));
+                g2.draw(circle);
+            } finally {
+                g2.dispose();
+            }
         }
     }
 
